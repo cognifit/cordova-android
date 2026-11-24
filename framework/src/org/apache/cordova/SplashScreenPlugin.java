@@ -72,6 +72,15 @@ public class SplashScreenPlugin extends CordovaPlugin {
      */
     private volatile boolean keepOnScreen = true;
     private long setupTimeMs;
+    /**
+     * Keep the splash screen's view over the app until it is hidden, instead of holding back the app's first frame
+     * (SplashScreenKeepView). The window then draws and takes input at once, looking the same: on a slow phone, a tap on a
+     * held splash screen gets no focused window and becomes an ANR after 5 s.
+     */
+    private boolean keepView;
+    /** The splash screen's view, handed to the app when its first frame drew; null once removed. */
+    private SplashScreenViewProvider heldSplashView;
+    private boolean hidden;
     private int pageStarts;
     private boolean firstPaintRequested;
 
@@ -88,6 +97,7 @@ public class SplashScreenPlugin extends CordovaPlugin {
         }
 
         // Fade & Fade Duration
+        keepView = preferences.getBoolean("SplashScreenKeepView", false);
         isFadeEnabled = preferences.getBoolean("FadeSplashScreen", DEFAULT_FADE);
         fadeDuration = preferences.getInteger("FadeSplashScreenDuration", DEFAULT_FADE_TIME);
         LOG.d(PLUGIN_NAME, "Fade: " + isFadeEnabled);
@@ -143,8 +153,10 @@ public class SplashScreenPlugin extends CordovaPlugin {
 
     private void setupSplashScreen(SplashScreen splashScreen) {
         setupTimeMs = SystemClock.uptimeMillis();
-        // Setup Splash Screen Delay
-        splashScreen.setKeepOnScreenCondition(() -> keepOnScreen);
+        // Setup Splash Screen Delay. With keepView the first frame is not held: the splash screen's view stays over it.
+        if (!keepView) {
+            splashScreen.setKeepOnScreenCondition(() -> keepOnScreen);
+        }
 
         Handler splashScreenDelayHandler = new Handler(cordova.getContext().getMainLooper());
 
@@ -164,7 +176,14 @@ public class SplashScreenPlugin extends CordovaPlugin {
         // If auto hide is disabled (false), the hiding of the splash screen must be determined &
         // triggered by the front-end code with the `navigator.splashscreen.hide()` method.
 
-        if (isFadeEnabled) {
+        if (keepView) {
+            splashScreen.setOnExitAnimationListener(provider -> {
+                heldSplashView = provider;
+                if (hidden) {
+                    removeHeldSplashView();
+                }
+            });
+        } else if (isFadeEnabled) {
             // Setup the fade
             splashScreen.setOnExitAnimationListener(new SplashScreen.OnExitAnimationListener() {
                 @Override
@@ -226,6 +245,40 @@ public class SplashScreenPlugin extends CordovaPlugin {
             keepOnScreen = false;
             LOG.d(PLUGIN_NAME, "Splash hidden by " + trigger + " after "
                     + (SystemClock.uptimeMillis() - setupTimeMs) + "ms");
+            if (keepView) {
+                cordova.getActivity().runOnUiThread(() -> {
+                    hidden = true;
+                    removeHeldSplashView();
+                });
+            }
         }
+    }
+
+    /** Fades out and removes the splash screen's view held over the app (keepView), once it is hidden. */
+    private void removeHeldSplashView() {
+        final SplashScreenViewProvider provider = heldSplashView;
+        if (provider == null) {
+            return;
+        }
+        heldSplashView = null;
+        if (!isFadeEnabled) {
+            provider.remove();
+            webView.getPluginManager().postMessage("updateSystemBars", null);
+            return;
+        }
+        provider.getView()
+                .animate()
+                .alpha(0.0f)
+                .setDuration(fadeDuration)
+                .setStartDelay(0)
+                .setInterpolator(new AccelerateInterpolator())
+                .setListener(new AnimatorListenerAdapter() {
+                    @Override
+                    public void onAnimationEnd(Animator animation) {
+                        super.onAnimationEnd(animation);
+                        provider.remove();
+                        webView.getPluginManager().postMessage("updateSystemBars", null);
+                    }
+                }).start();
     }
 }
