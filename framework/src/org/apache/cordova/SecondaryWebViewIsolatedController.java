@@ -44,6 +44,7 @@ import java.util.function.Consumer;
 
 /** Host-side session and input-region owner. All state mutations run on the activity UI thread. */
 public final class SecondaryWebViewIsolatedController {
+    private static final int LARGER_THAN_ANY_SCREEN_PX = 1 << 15;
     public interface Result { void success(JSONObject value); void error(JSONObject value); }
     private final CordovaActivity activity;
     private final FrameLayout root;
@@ -293,6 +294,17 @@ public final class SecondaryWebViewIsolatedController {
     }
     private static Bundle errorBundle(String code, String message) { Bundle result = new Bundle(); result.putString("errorCode", code); result.putString("errorMessage", message); return result; }
     private void failCreate(String code, String message) { Result pending = pendingCreate; pendingCreate = null; if (pending != null) pending.error(error(code, message)); destroy(); }
+    /**
+     * Gives every touch back to the host window. Clearing the region with null is not enough: the window manager only
+     * stores it, and the input system keeps the old region until some other window change, so the host stays deaf where
+     * the secondary was. An explicit region is applied at once. It is larger than any screen, so it still covers the
+     * window after a rotation or an unfold; the window manager crops it to the host's task.
+     */
+    private void restoreHostTouches() {
+        if (Build.VERSION.SDK_INT < 33) return;
+        android.view.AttachedSurfaceControl control = activity.getWindow().getRootSurfaceControl();
+        if (control != null) control.setTouchableRegion(new Region(0, 0, LARGER_THAN_ANY_SCREEN_PX, LARGER_THAN_ANY_SCREEN_PX));
+    }
     private void applyTouchRegion() {
         if (Build.VERSION.SDK_INT < 33 || surface == null) return;
         android.view.AttachedSurfaceControl control = activity.getWindow().getRootSurfaceControl();
@@ -397,8 +409,7 @@ public final class SecondaryWebViewIsolatedController {
                     }, 5000);
                 }); });
         }
-        if (Build.VERSION.SDK_INT >= 33) { android.view.AttachedSurfaceControl control = activity.getWindow().getRootSurfaceControl(); if (control != null) control.setTouchableRegion(null); }
-        if (surface != null) { root.removeView(surface); surface = null; }
+        if (surface != null) { restoreHostTouches(); root.removeView(surface); surface = null; }
         if (mainView != null) { mainView.setBackground(mainBackground); mainView = null; mainBackground = null; }
         touchMode = "none"; touchRects = new JSONArray();
         unsafeBelowApi33 = false;
